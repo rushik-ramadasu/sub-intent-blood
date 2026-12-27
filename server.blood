@@ -32,6 +32,8 @@ priv fn query_u64(target: str, key: str, default_val: u64) -> u64 {
 }
 
 priv fn parse_customer_input(target: str) -> CustomerInput {
+    let raw_m: u64 = query_u64(target, "month", 6)
+    let m: u64 = if raw_m >= 1 && raw_m <= 12 { raw_m } else { 6 }
     CustomerInput {
         age: query_f64(target, "age", 35.0),
         income: query_f64(target, "income", 50000.0),
@@ -40,6 +42,7 @@ priv fn parse_customer_input(target: str) -> CustomerInput {
         call_duration: query_f64(target, "duration", 180.0),
         inflation_rate: query_f64(target, "inflation", 3.5),
         unemployment_rate: query_f64(target, "unemployment", 4.0),
+        month: m,
     }
 }
 

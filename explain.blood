@@ -29,8 +29,9 @@ pub struct PredictionResult {
     pub recommendation: ActionRecommendation
 }
 
-/// Compute segment, conversion probability, exact additive logit attributions,
-/// and prescriptive next-best action matching `streamlit_app.py`.
+/// Compute segment, calibrated conversion probability, exact additive logit attributions
+/// grouped into 9 human-readable drivers (summing to `logit(x) - logit(baseline)`),
+/// and prescriptive next-best action.
 pub fn predict_with_explanation(bundle: ModelBundle, inp: CustomerInput) -> PredictionResult {
     let seg_raw: Vec<f64> = [inp.age, inp.income, inp.call_duration, inp.has_active_loan]
     let segment: u64 = bundle.kmeans.predict(seg_raw)
@@ -38,15 +39,29 @@ pub fn predict_with_explanation(bundle: ModelBundle, inp: CustomerInput) -> Pred
     let scaled: Vec<f64> = scale_ml_features(bundle.classifier.scaler, raw)
     let prob: f64 = bundle.classifier.predict_proba_scaled(scaled)
 
-    // Exact additive decomposition in log-odds space (sums to logit(x) - logit(baseline)):
-    let names = feature_names()
-    let attrs: Vec<FeatureAttribution> = Vec.with_capacity(names.len())
-    for j in 0..names.len() {
+    // Raw contribution for each of the 12 engineered features:
+    let c: Vec<f64> = Vec.with_capacity(NUM_FEATURES)
+    for j in 0..NUM_FEATURES {
         let w: f64 = bundle.classifier.weights[j]
         let base: f64 = bundle.classifier.baseline_scaled[j]
-        let contrib: f64 = w * (scaled[j] - base)
-        attrs.push(FeatureAttribution { feature: names[j].clone(), value: contrib })
+        c.push(w * (scaled[j] - base))
     }
+
+    // Group engineered terms cleanly back into human-readable business drivers
+    // while preserving the exact sum identity: sum(drivers) == logit(x) - logit(baseline).
+    let half_macro: f64 = c[8] * 0.5
+    let half_eng: f64 = c[9] * 0.5
+    let attrs: Vec<FeatureAttribution> = [
+        FeatureAttribution { feature: "age", value: c[0] },
+        FeatureAttribution { feature: "income", value: c[1] },
+        FeatureAttribution { feature: "has_active_loan", value: c[2] },
+        FeatureAttribution { feature: "campaign_intensity", value: c[3] + half_eng },
+        FeatureAttribution { feature: "call_duration", value: c[4] + c[5] + half_eng },
+        FeatureAttribution { feature: "inflation_rate", value: c[6] + half_macro },
+        FeatureAttribution { feature: "unemployment_rate", value: c[7] + half_macro },
+        FeatureAttribution { feature: "seasonality_q4", value: c[10] },
+        FeatureAttribution { feature: "segment", value: c[11] },
+    ]
 
     // Prescriptive grid search over campaign intensity bumps & call duration bumps
     let ci_bumps: [f64; 4] = [0.0, 0.1, 0.25, 0.5]
@@ -72,6 +87,7 @@ pub fn predict_with_explanation(bundle: ModelBundle, inp: CustomerInput) -> Pred
                 call_duration: test_cd,
                 inflation_rate: inp.inflation_rate,
                 unemployment_rate: inp.unemployment_rate,
+                month: inp.month,
             }
             let test_raw = build_feature_vec(test_inp, segment)
             let test_scaled = scale_ml_features(bundle.classifier.scaler, test_raw)
@@ -92,8 +108,8 @@ pub fn predict_with_explanation(bundle: ModelBundle, inp: CustomerInput) -> Pred
         let pct_new: u64 = (best_prob * 100.0).to_u64()
         let pct_gain: u64 = (improvement * 100.0).to_u64()
         "Increase call duration to ${best_cd.to_i64()}s and campaign intensity to ${best_ci} (+${pct_gain}% gain, projected ${pct_new}%)."
-    } else if prob > 0.7 {
-        "Optimal strategy: high conversion intent customer. Prioritize outreach."
+    } else if prob >= bundle.classifier.metrics.best_threshold {
+        "Optimal strategy: customer is above the optimal conversion threshold. Prioritize outreach."
     } else {
         "Adjusting call duration or campaign intensity has minimal lift for this profile. Consider alternative offers."
     }
@@ -116,7 +132,7 @@ pub fn predict_with_explanation(bundle: ModelBundle, inp: CustomerInput) -> Pred
 }
 
 test "attributions sum to logit difference from baseline" {
-    let rows = generate_synthetic_data(100, 3, 42)
+    let rows = generate_synthetic_data(120, 3, 42)
     let bundle = train_bundle(rows, 42)
     let inp = CustomerInput {
         age: 35.0,
@@ -126,10 +142,11 @@ test "attributions sum to logit difference from baseline" {
         call_duration: 180.0,
         inflation_rate: 3.5,
         unemployment_rate: 4.0,
+        month: 11,
     }
     let res = predict_with_explanation(bundle, inp)
     assert res.probability > 0.0 && res.probability < 1.0
-    assert res.attributions.len() == 8
+    assert res.attributions.len() == 9
 
     let attr_sum: f64 = 0.0
     for a in res.attributions {
