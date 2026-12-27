@@ -8,12 +8,7 @@ Built with **Blood `v0.0.24`** (`anomalyco/blood`).
 
 This repository includes a ready-to-deploy [`Dockerfile`](Dockerfile) and [`render.yaml`](render.yaml):
 
-1. Go to [Render Dashboard](https://dashboard.render.com/) → **New** → **Blueprint**.
-2. Connect `https://github.com/rushik-ramadasu/sub-intent-blood`.
-3. Click **Apply** — Render builds the Blood compiler, compiles the single native Linux binary, runs `blood check` & `blood test --engine vm`, and starts `./sub_intent_blood serve` on `$PORT`.
-4. On first startup, if `models/model.json` does not exist, the server automatically generates synthetic marketing data, trains the K-Means + Logistic Regression + Forecast models, and begins serving immediately.
 
-Health check path: `/api/health`.
 
 ## Architecture
 
