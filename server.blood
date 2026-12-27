@@ -134,7 +134,7 @@ test "query parser and router handle ssr and api endpoints" {
     let page = handle_request(bundle, "GET /?age=45&income=90000&loan=0&intensity=0.8&duration=360 HTTP/1.1\r\n\r\n")
     assert page.contains("200 OK")
     assert page.contains("text/html")
-    assert page.contains("100% Blood SSR")
+    assert page.contains("SubIntent Blood")
     assert page.contains("<svg")
 
     let health = handle_request(bundle, "GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
