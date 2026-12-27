@@ -1,28 +1,42 @@
 # sub-intent-blood
 
-A pure **Blood** rewrite of [`customer_subscription_intent`](https://github.com/rushik-ramadasu/customer_subscription_intent) — an AI-powered marketing optimization and customer subscription intent prediction system with zero external dependencies.
+A **100% pure Blood** rewrite of [`customer_subscription_intent`](https://github.com/rushik-ramadasu/customer_subscription_intent) — ML engine, customer segmentation, time-series forecasting, explainability, prescriptive recommendations, **AND server-side rendered (SSR) UI components** with zero external dependencies (no Python, no Node.js, no React, no npm).
 
 Built with **Blood `v0.0.24`** (`anomalyco/blood`).
 
+## Deploy to Render (One-Click Blueprint)
+
+This repository includes a ready-to-deploy [`Dockerfile`](Dockerfile) and [`render.yaml`](render.yaml):
+
+1. Go to [Render Dashboard](https://dashboard.render.com/) → **New** → **Blueprint**.
+2. Connect `https://github.com/rushik-ramadasu/sub-intent-blood`.
+3. Click **Apply** — Render builds the Blood compiler, compiles the single native Linux binary, runs `blood check` & `blood test --engine vm`, and starts `./sub_intent_blood serve` on `$PORT`.
+4. On first startup, if `models/model.json` does not exist, the server automatically generates synthetic marketing data, trains the K-Means + Logistic Regression + Forecast models, and begins serving immediately.
+
+Health check path: `/api/health`.
+
 ## Architecture
 
-| Blood Module | Original Python | Responsibility |
-|---|---|---|
-| `data_gen.blood` | `data_generator.py` | Deterministic synthetic marketing dataset generator (PCG64/xorshift64*, Box-Muller normals, Knuth exponential, macro sin/cos trends, Q4 seasonality) & CSV read/write |
-| `kmeans.blood` | `subscription_model.py` (`StandardScaler`, `KMeans`) | Z-score feature scaling and K-Means (`k = 3`) customer behavioral segmentation |
-| `model.blood` | `subscription_model.py` (`XGBClassifier`) | L2-regularized logistic classifier trained via gradient descent with 80/20 train/test split, accuracy/precision/recall/F1 metrics, and JSON persistence |
-| `forecast.blood` | `subscription_model.py` (`Prophet`) | Monthly conversion-rate time-series model: linear trend + Fourier annual seasonality + inflation & unemployment regressors fitted via ridge normal equations |
-| `explain.blood` | `marketing_optimization.py` / `streamlit_app.py` | Exact additive logit feature attribution (SHAP-style baseline decomposition) + prescriptive grid-search "Next Best Action" optimizer |
-| `server.blood` | `streamlit_app.py` | Built-in HTTP/1.1 server (`std.sys.Net`) serving an interactive HTML dashboard (`/`) and JSON REST API (`/api/predict`, `/api/forecast`, `/api/health`) |
-| `main.blood` | CLI entry point | Commands: `demo`, `generate`, `train`, `predict`, `forecast`, `serve` |
+| Blood Module | Responsibility |
+|---|---|
+| `data_gen.blood` | Deterministic xorshift64* PRNG, Box-Muller normals, exponential call duration, macro sin/cos indicators, Q4 seasonality, CSV read/write |
+| `kmeans.blood` | Z-score `Scaler` + K-Means (`k = 3`) customer behavioral segmentation |
+| `model.blood` | L2-regularized logistic classifier (80/20 split, accuracy/precision/recall/F1) + `std.json` persistence |
+| `forecast.blood` | Prophet-inspired monthly linear trend + Fourier annual seasonality + inflation/unemployment regressors fitted via ridge normal equations |
+| `explain.blood` | Exact additive log-odds feature attributions + grid-search Next Best Action optimizer |
+| `web_ui.blood` | **Pure Blood UI component library (SSR)**: typed `ui_header`, `ui_slider`, `ui_loan_select`, `ui_kpi_card`, `ui_attribution_bars`, `ui_recommendation_card`, `ui_forecast_svg`, and `render_dashboard_page` |
+| `server.blood` | Built-in HTTP/1.1 server (`std.sys.Net`) bound to `0.0.0.0:$PORT` serving SSR HTML and JSON API |
+| `main.blood` | CLI entry point (`demo`, `generate`, `train`, `predict`, `forecast`, `serve`) |
 
-## Requirements
+## Routes
 
-- [Blood toolchain](https://github.com/anomalyco/blood) (`v0.0.24`+)
-- For native binaries: Clang 16+ (plus MSVC Build Tools + Windows SDK on Windows)
-- For checks & VM tests: only the `blood` binary is needed (`blood check`, `blood lint`, `blood test --engine vm`)
+- `GET /` — Full **100% Blood SSR** dashboard (accepts query params from the form: `age`, `income`, `loan`, `intensity`, `duration`, `inflation`, `unemployment`)
+- `GET /api/health` — Render health check JSON
+- `GET /api/model` — Held-out evaluation metrics JSON
+- `GET /api/predict?age=35&income=50000&loan=0&intensity=0.5&duration=180&inflation=3.5&unemployment=4.0` — Prediction, segment, feature attributions, and Next Best Action JSON
+- `GET /api/forecast?months=12&inflation=4.0&unemployment=4.5` — Monthly forecast JSON array
 
-## Quick Start
+## Local Development
 
 ```sh
 blood check
@@ -30,29 +44,14 @@ blood lint
 blood test --engine vm
 ```
 
-When a native linker toolchain is installed:
+With a native linker (Clang 16+, or via Docker):
 
 ```sh
-blood build
-blood run -- demo
-blood run -- generate data/synthetic_marketing_data.csv
-blood run -- train data/synthetic_marketing_data.csv models/model.json
-blood run -- predict models/model.json 35 50000 0 1 120 2.5 5.0
-blood run -- forecast models/model.json 12 4.0 4.5
-blood run -- serve models/model.json 8501
+docker build -t sub-intent-blood .
+docker run -p 8080:8080 sub-intent-blood
 ```
 
-## HTTP Endpoints (`serve`)
-
-- `GET /` — Interactive Marketing Optimization dashboard (sliders, conversion probability, customer segment, feature-influence bar chart, prescriptive recommendations, 12-month forecast SVG chart)
-- `GET /api/health` — Service health JSON
-- `GET /api/forecast?months=12&inflation=4.0&unemployment=4.5` — Forecast JSON array
-- `GET /api/predict?age=35&income=50000&loan=0&intensity=1&duration=120&inflation=2.5&unemployment=5.0` — Prediction, segment, feature attributions, and recommended next-best action
-
-## Verification Notes
-
-- Verified with `blood 0.0.24`: `blood check`, `blood lint`, and `blood test --engine vm`.
-- Native Windows executable linking requires Clang 16+, `lld-link`, MSVC C++ Build Tools, and the Windows SDK.
+Open `http://localhost:8080`.
 
 ## License
 

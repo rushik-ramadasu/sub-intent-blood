@@ -10,7 +10,7 @@ priv fn usage() -> str {
       sub_intent_blood train [data_csv] [out_model_json]
       sub_intent_blood predict <model_json> <age> <income> <loan> <intensity> <duration> <inflation> <unemployment>
       sub_intent_blood forecast <model_json> [months] [inflation] [unemployment]
-      sub_intent_blood serve <model_json> [port]
+      sub_intent_blood serve [model_json] [port]   (auto-trains if missing; reads $$PORT env var)
     """
 }
 
@@ -50,9 +50,34 @@ priv fn arg_or(args: [str], idx: u64, fallback: str) -> str {
     if idx < args.len() { args[idx].clone() } else { fallback.clone() }
 }
 
+priv fn load_or_train(model_path: str) -> ModelBundle needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if std.sys.Fs.exists(model_path)? {
+        return load_bundle(model_path)?
+    }
+    std.sys.Stdio.write_out("No model found at '$model_path'; generating synthetic dataset and training...\n")?
+    let rows = generate_synthetic_data(1500, 3, 42)
+    let bundle = train_bundle(rows, 42)
+    save_bundle(model_path, bundle) catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("Warning: could not persist model to '$path': $kind")
+        }
+    }
+    bundle
+}
+
+priv fn resolve_port(args: [str]) -> u16 needs { std.sys.Env } {
+    if args.len() >= 3 {
+        return (std.num.parse_u64(args[2]) ?? 8080).to_u16()
+    }
+    if std.sys.Env.var("PORT") is .Some(env_port) {
+        return (std.num.parse_u64(env_port) ?? 8080).to_u16()
+    }
+    8080
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Env } {
     let args: Vec<str> = std.os.args()
-    let cmd: str = arg_or(args, 0, "demo")
+    let cmd: str = arg_or(args, 0, "serve")
 
     try {
         if cmd == "demo" {
@@ -104,8 +129,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Env 
         }
         if cmd == "serve" {
             let model_path: str = arg_or(args, 1, "models/model.json")
-            let port: u16 = (std.num.parse_u64(arg_or(args, 2, "8501")) ?? 8501).to_u16()
-            let bundle = load_bundle(model_path)?
+            let port: u16 = resolve_port(args)
+            let bundle = load_or_train(model_path)?
             serve_http(bundle, port)?
             return 0
         }

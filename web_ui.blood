@@ -1,0 +1,200 @@
+namespace sub_intent_blood
+
+/// Props for a numeric range slider component rendered in Blood.
+pub struct SliderProps {
+    pub id: str
+    pub label: str
+    pub min: str
+    pub max: str
+    pub step: str
+    pub value: str
+}
+
+/// Props for a KPI metric card component.
+pub struct KpiProps {
+    pub label: str
+    pub value: str
+    pub accent: str
+}
+
+/// Render a CSS stylesheet inline so the entire app ships as one Blood binary.
+priv fn ui_styles() -> str {
+    r#"<style>
+  :root { --bg: #0b1120; --card: #131c31; --border: #26324d; --text: #e2e8f0; --muted: #94a3b8; --brand: #e11d48; --accent: #38bdf8; --pos: #22c55e; --neg: #ef4444; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 1020px; margin: 0 auto; padding: 28px 18px 48px; background: var(--bg); color: var(--text); }
+  header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+  h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; }
+  .badge { background: #1e293b; border: 1px solid #334155; color: var(--accent); padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .sub { color: var(--muted); margin: 4px 0 20px; font-size: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-bottom: 16px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+  .card h2 { margin: 0 0 12px; font-size: 15px; color: #f1f5f9; }
+  .field { margin-top: 12px; }
+  label { display: flex; justify-content: space-between; font-size: 13px; color: #cbd5e1; margin-bottom: 4px; }
+  input[type=range], select { width: 100%; accent-color: var(--brand); }
+  select { background: #0b1120; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; }
+  button { width: 100%; padding: 13px; background: var(--brand); color: #fff; border: 0; border-radius: 8px; font-weight: 600; font-size: 15px; cursor: pointer; margin: 4px 0 20px; }
+  button:hover { background: #be123c; }
+  .kpi-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .kpi-val { font-size: 34px; font-weight: 700; margin-top: 4px; }
+  .bar-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 13px; }
+  .bar-label { width: 155px; color: #cbd5e1; }
+  .bar-track { flex: 1; background: #0b1120; height: 18px; border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; }
+  .bar-num { width: 68px; text-align: right; font-variant-numeric: tabular-nums; color: #cbd5e1; }
+  .rec { padding: 13px 15px; border-radius: 8px; background: #0b1120; border-left: 4px solid var(--accent); margin-top: 14px; font-size: 14px; line-height: 1.5; }
+  svg { width: 100%; height: 210px; background: #0b1120; border-radius: 8px; display: block; }
+  .chart-cap { font-size: 12px; color: var(--muted); margin-top: 8px; display: flex; justify-content: space-between; }
+  footer { margin-top: 28px; text-align: center; font-size: 12px; color: var(--muted); }
+</style>"#
+}
+
+/// Format a floating-point number to 1 decimal place (e.g. `42.7`).
+priv fn fmt1(x: f64) -> str {
+    let neg: bool = x < 0.0
+    let ax: f64 = std.f64.abs(x)
+    let scaled: u64 = std.f64.round(ax * 10.0).to_u64()
+    let whole: u64 = scaled / 10
+    let frac: u64 = scaled % 10
+    let sign: str = if neg && scaled > 0 { "-" } else { "" }
+    "$sign$whole.$frac"
+}
+
+/// Format a floating-point number to 3 decimal places (e.g. `-0.142`).
+priv fn fmt3(x: f64) -> str {
+    let neg: bool = x < 0.0
+    let ax: f64 = std.f64.abs(x)
+    let scaled: u64 = std.f64.round(ax * 1000.0).to_u64()
+    let whole: u64 = scaled / 1000
+    let frac: u64 = scaled % 1000
+    let pad: str = if frac < 10 { "00$frac" } else if frac < 100 { "0$frac" } else { "$frac" }
+    let sign: str = if neg && scaled > 0 { "-" } else { "" }
+    "$sign$whole.$pad"
+}
+
+/// Pure Blood header component.
+pub fn ui_header(train_rows: u64, acc_pct: f64) -> str {
+    "<header><h1>AI-Powered Marketing Optimization</h1><span class=\"badge\">100% Blood SSR</span></header><p class=\"sub\">Pure Blood ML engine, K-Means segmentation, time-series forecasting, and UI components &mdash; trained on $train_rows records (test accuracy ~${fmt1(acc_pct)}%).</p>"
+}
+
+/// Pure Blood slider component.
+pub fn ui_slider(p: SliderProps) -> str {
+    "<div class=\"field\"><label for=\"${p.id}\"><span>${p.label}</span><span id=\"v_${p.id}\">${p.value}</span></label><input id=\"${p.id}\" name=\"${p.id}\" type=\"range\" min=\"${p.min}\" max=\"${p.max}\" step=\"${p.step}\" value=\"${p.value}\" oninput=\"document.getElementById('v_${p.id}').textContent=this.value\"></div>"
+}
+
+/// Pure Blood select component for active loan.
+pub fn ui_loan_select(has_loan: f64) -> str {
+    let sel_no: str = if has_loan < 0.5 { " selected" } else { "" }
+    let sel_yes: str = if has_loan >= 0.5 { " selected" } else { "" }
+    "<div class=\"field\"><label for=\"loan\"><span>Has Active Loan</span></label><select id=\"loan\" name=\"loan\"><option value=\"0\"$sel_no>No</option><option value=\"1\"$sel_yes>Yes</option></select></div>"
+}
+
+/// Pure Blood KPI metric card component.
+pub fn ui_kpi_card(p: KpiProps) -> str {
+    "<div class=\"card\"><div class=\"kpi-label\">${p.label}</div><div class=\"kpi-val\" style=\"color:${p.accent}\">${p.value}</div></div>"
+}
+
+/// Pure Blood feature attribution horizontal bar-chart component.
+pub fn ui_attribution_bars(attrs: [FeatureAttribution]) -> str {
+    let max_abs: f64 = 0.01
+    for a in attrs {
+        let v: f64 = std.f64.abs(a.value)
+        if v > max_abs { max_abs = v }
+    }
+    let out: str = ""
+    for a in attrs {
+        let pct: f64 = std.f64.min(100.0, (std.f64.abs(a.value) / max_abs) * 100.0)
+        let color: str = if a.value >= 0.0 { "var(--pos)" } else { "var(--neg)" }
+        let row: str = "<div class=\"bar-row\"><div class=\"bar-label\">${a.feature}</div><div class=\"bar-track\"><div class=\"bar-fill\" style=\"width:${fmt1(pct)}%;background:$color\"></div></div><div class=\"bar-num\">${fmt3(a.value)}</div></div>"
+        out.push(row)
+    }
+    out
+}
+
+/// Pure Blood recommendation callout component.
+pub fn ui_recommendation_card(rec: ActionRecommendation) -> str {
+    let border: str = if rec.has_improvement { "var(--pos)" } else { "var(--accent)" }
+    "<div class=\"rec\" style=\"border-left-color:$border\"><strong>Next Best Action:</strong> ${rec.summary}</div>"
+}
+
+/// Pure Blood SVG line-chart component for the 12-month conversion forecast.
+pub fn ui_forecast_svg(pts: [ForecastPoint]) -> str {
+    if pts.len() == 0 {
+        return "<svg viewBox=\"0 0 600 200\"></svg>"
+    }
+    let max_y: f64 = 0.1
+    for p in pts {
+        if p.upper_bound > max_y { max_y = p.upper_bound }
+    }
+    let denom: f64 = if pts.len() > 1 { (pts.len() - 1).to_f64() } else { 1.0 }
+    let line_path: str = ""
+    let area_pts: str = ""
+    let dots: str = ""
+
+    for i in 0..pts.len() {
+        let p = pts[i]
+        let x: f64 = 32.0 + (i.to_f64() / denom) * 536.0
+        let y: f64 = 175.0 - (p.predicted_rate / max_y) * 145.0
+        let cmd: str = if i == 0 { "M" } else { "L" }
+        line_path.push("$cmd${fmt1(x)},${fmt1(y)} ")
+        area_pts.push("${fmt1(x)},${fmt1(y)} ")
+        dots.push("<circle cx=\"${fmt1(x)}\" cy=\"${fmt1(y)}\" r=\"4\" fill=\"#38bdf8\"><title>${p.year}-${p.month}: ${fmt1(p.predicted_rate * 100.0)}%</title></circle>")
+    }
+
+    let first_label: str = "${pts[0].year}-${pts[0].month}"
+    let last_pt = pts[pts.len() - 1]
+    let last_label: str = "${last_pt.year}-${last_pt.month}"
+    let max_pct: str = "${fmt1(max_y * 100.0)}%"
+
+    "<svg viewBox=\"0 0 600 200\" role=\"img\" aria-label=\"12-Month Conversion Rate Forecast\"><line x1=\"32\" y1=\"30\" x2=\"568\" y2=\"30\" stroke=\"#1e293b\" stroke-width=\"1\"/><line x1=\"32\" y1=\"102\" x2=\"568\" y2=\"102\" stroke=\"#1e293b\" stroke-width=\"1\"/><line x1=\"32\" y1=\"175\" x2=\"568\" y2=\"175\" stroke=\"#334155\" stroke-width=\"1\"/><text x=\"6\" y=\"34\" fill=\"#64748b\" font-size=\"10\">$max_pct</text><text x=\"6\" y=\"178\" fill=\"#64748b\" font-size=\"10\">0%</text><path d=\"$line_path\" fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2.5\"/>$dots</svg><div class=\"chart-cap\"><span>$first_label</span><span>Hover dots for monthly rates</span><span>$last_label</span></div>"
+}
+
+/// Pure Blood top-level page component assembling the entire interactive SSR web app.
+/// Submits via standard HTML GET form back to Blood — works with zero JavaScript frameworks.
+pub fn render_dashboard_page(bundle: ModelBundle, inp: CustomerInput) -> str {
+    let pred = predict_with_explanation(bundle, inp)
+    let fc = bundle.forecast.predict_future(12, inp.inflation_rate, inp.unemployment_rate)
+    let acc_pct: f64 = bundle.classifier.metrics.accuracy * 100.0
+    let prob_str: str = "${fmt1(pred.probability * 100.0)}%"
+    let prob_color: str = if pred.probability >= 0.6 { "var(--pos)" } else if pred.probability < 0.3 { "var(--neg)" } else { "var(--accent)" }
+
+    let age_s = ui_slider(SliderProps { id: "age", label: "Age", min: "18", max: "80", step: "1", value: "${inp.age.to_i64()}" })
+    let inc_s = ui_slider(SliderProps { id: "income", label: "Income ($)", min: "20000", max: "200000", step: "1000", value: "${inp.income.to_i64()}" })
+    let loan_s = ui_loan_select(inp.has_active_loan)
+    let ci_s = ui_slider(SliderProps { id: "intensity", label: "Campaign Intensity", min: "0.1", max: "1.0", step: "0.05", value: fmt1(inp.campaign_intensity) })
+    let cd_s = ui_slider(SliderProps { id: "duration", label: "Call Duration (seconds)", min: "0", max: "1800", step: "10", value: "${inp.call_duration.to_i64()}" })
+    let inf_s = ui_slider(SliderProps { id: "inflation", label: "Inflation Rate (%)", min: "1.0", max: "10.0", step: "0.1", value: fmt1(inp.inflation_rate) })
+    let unemp_s = ui_slider(SliderProps { id: "unemployment", label: "Unemployment Rate (%)", min: "1.0", max: "10.0", step: "0.1", value: fmt1(inp.unemployment_rate) })
+
+    let kpi_prob = ui_kpi_card(KpiProps { label: "Conversion Probability", value: prob_str, accent: prob_color })
+    let kpi_seg = ui_kpi_card(KpiProps { label: "Customer Segment", value: "Segment ${pred.segment}", accent: "var(--accent)" })
+    let bars = ui_attribution_bars(pred.attributions)
+    let rec_card = ui_recommendation_card(pred.recommendation)
+    let chart_svg = ui_forecast_svg(fc)
+    let header = ui_header(bundle.train_rows, acc_pct)
+    let styles = ui_styles()
+
+    "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Marketing Optimization System (Blood)</title>$styles</head><body>$header<form method=\"GET\" action=\"/\"><div class=\"grid\"><div class=\"card\"><h2>Customer Profile</h2>$age_s$inc_s$loan_s</div><div class=\"card\"><h2>Marketing &amp; Macro Factors</h2>$ci_s$cd_s$inf_s$unemp_s</div></div><button type=\"submit\">Predict Conversion</button></form><div class=\"grid\">$kpi_prob$kpi_seg</div><div class=\"card\" style=\"margin-bottom:16px\"><h2>Feature Influence (Log-Odds vs Baseline)</h2>$bars$rec_card</div><div class=\"card\"><h2>12-Month Conversion Rate Forecast</h2>$chart_svg</div><footer>Powered by pure Blood (<code>sub-intent-blood</code>) &middot; JSON API: <code>/api/predict</code>, <code>/api/forecast</code>, <code>/api/health</code></footer></body></html>"
+}
+
+test "blood ui components render complete ssr html" {
+    let rows = generate_synthetic_data(60, 2, 42)
+    let bundle = train_bundle(rows, 42)
+    let inp = CustomerInput {
+        age: 38.0,
+        income: 72000.0,
+        has_active_loan: 0.0,
+        campaign_intensity: 0.6,
+        call_duration: 240.0,
+        inflation_rate: 3.5,
+        unemployment_rate: 4.0,
+    }
+    let html = render_dashboard_page(bundle, inp)
+    assert html.contains("<!DOCTYPE html>")
+    assert html.contains("100% Blood SSR")
+    assert html.contains("Conversion Probability")
+    assert html.contains("Next Best Action:")
+    assert html.contains("<svg")
+    assert html.contains("circle cx=")
+}

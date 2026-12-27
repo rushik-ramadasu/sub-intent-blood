@@ -31,6 +31,18 @@ priv fn query_u64(target: str, key: str, default_val: u64) -> u64 {
     }
 }
 
+priv fn parse_customer_input(target: str) -> CustomerInput {
+    CustomerInput {
+        age: query_f64(target, "age", 35.0),
+        income: query_f64(target, "income", 50000.0),
+        has_active_loan: query_f64(target, "loan", 0.0),
+        campaign_intensity: query_f64(target, "intensity", 0.5),
+        call_duration: query_f64(target, "duration", 180.0),
+        inflation_rate: query_f64(target, "inflation", 3.5),
+        unemployment_rate: query_f64(target, "unemployment", 4.0),
+    }
+}
+
 /// Extract the path portion of an HTTP request target (before `?`).
 pub fn request_path(target: str) -> str {
     let qpos: u64 = target.find("?") catch { NotFound { .. } => return target.clone() }
@@ -40,120 +52,6 @@ pub fn request_path(target: str) -> str {
 /// Build an HTTP/1.1 response string.
 pub fn http_response(status: str, content_type: str, body: str) -> str {
     "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
-}
-
-/// Interactive single-page dashboard HTML replacing Streamlit.
-priv fn dashboard_html() -> str {
-    r##"<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Marketing Optimization System (Blood)</title>
-<style>
-  body { font-family: system-ui, -apple-system, sans-serif; max-width: 980px; margin: 24px auto; padding: 0 16px; background: #0f172a; color: #e2e8f0; }
-  h1 { margin-bottom: 4px; color: #f8fafc; }
-  .sub { color: #94a3b8; margin-top: 0; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 20px 0; }
-  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; }
-  label { display: flex; justify-content: space-between; font-size: 13px; margin-top: 10px; color: #cbd5e1; }
-  input[type=range], select { width: 100%; margin-top: 4px; }
-  button { width: 100%; padding: 12px; background: #e11d48; color: white; border: 0; border-radius: 8px; font-weight: 600; font-size: 15px; cursor: pointer; margin-top: 12px; }
-  button:hover { background: #be123c; }
-  .kpi { font-size: 32px; font-weight: 700; color: #38bdf8; }
-  .bar-row { display: flex; align-items: center; margin: 6px 0; font-size: 13px; }
-  .bar-label { width: 150px; color: #cbd5e1; }
-  .bar-track { flex: 1; background: #0f172a; height: 18px; border-radius: 4px; overflow: hidden; }
-  .bar-fill { height: 100%; border-radius: 4px; }
-  .pos { background: #22c55e; }
-  .neg { background: #ef4444; }
-  .rec { padding: 12px; border-radius: 8px; background: #0f172a; border-left: 4px solid #38bdf8; margin-top: 12px; }
-  svg { width: 100%; height: 180px; background: #0f172a; border-radius: 8px; }
-</style>
-</head>
-<body>
-<h1>AI-Powered Marketing Optimization System</h1>
-<p class="sub">Pure Blood engine — zero external dependencies</p>
-<div class="grid">
-  <div class="card">
-    <h3>Customer Details</h3>
-    <label>Age <span id="v_age">35</span></label>
-    <input id="age" type="range" min="18" max="80" step="1" value="35">
-    <label>Income ($) <span id="v_income">50000</span></label>
-    <input id="income" type="range" min="20000" max="200000" step="1000" value="50000">
-    <label>Has Active Loan</label>
-    <select id="loan"><option value="0">No</option><option value="1">Yes</option></select>
-  </div>
-  <div class="card">
-    <h3>Marketing &amp; Macro Factors</h3>
-    <label>Campaign Intensity <span id="v_intensity">0.5</span></label>
-    <input id="intensity" type="range" min="0.1" max="1.0" step="0.05" value="0.5">
-    <label>Call Duration (s) <span id="v_duration">180</span></label>
-    <input id="duration" type="range" min="0" max="1800" step="10" value="180">
-    <label>Inflation Rate (%) <span id="v_inflation">3.5</span></label>
-    <input id="inflation" type="range" min="1" max="10" step="0.1" value="3.5">
-    <label>Unemployment Rate (%) <span id="v_unemployment">4.0</span></label>
-    <input id="unemployment" type="range" min="1" max="10" step="0.1" value="4.0">
-  </div>
-</div>
-<button onclick="runPredict()">Predict Conversion</button>
-<div id="results" style="display:none; margin-top:20px;">
-  <div class="grid">
-    <div class="card"><div>Conversion Probability</div><div class="kpi" id="prob">-</div></div>
-    <div class="card"><div>Customer Segment</div><div class="kpi" id="seg">-</div></div>
-  </div>
-  <div class="card">
-    <h3>Feature Attribution (Log-Odds vs Baseline)</h3>
-    <div id="bars"></div>
-    <div class="rec" id="rec"></div>
-  </div>
-</div>
-<div class="card" style="margin-top:20px;">
-  <h3>12-Month Conversion Rate Forecast</h3>
-  <svg id="chart" viewBox="0 0 600 180"></svg>
-</div>
-<script>
-["age","income","intensity","duration","inflation","unemployment"].forEach(id => {
-  const el = document.getElementById(id);
-  el.oninput = () => document.getElementById("v_" + id).textContent = el.value;
-});
-async function runPredict() {
-  const q = new URLSearchParams({
-    age: age.value, income: income.value, loan: loan.value,
-    intensity: intensity.value, duration: duration.value,
-    inflation: inflation.value, unemployment: unemployment.value
-  });
-  const res = await fetch("/api/predict?" + q.toString()).then(r => r.json());
-  results.style.display = "block";
-  prob.textContent = (res.probability * 100).toFixed(1) + "%";
-  seg.textContent = "Segment " + res.segment;
-  const maxAbs = Math.max(0.01, ...res.attributions.map(a => Math.abs(a.value)));
-  bars.innerHTML = res.attributions.map(a => {
-    const pct = Math.min(100, Math.abs(a.value) / maxAbs * 100);
-    const cls = a.value >= 0 ? "pos" : "neg";
-    return `<div class="bar-row"><div class="bar-label">${a.feature}</div><div class="bar-track"><div class="bar-fill ${cls}" style="width:${pct}%"></div></div><div style="width:65px;text-align:right">${a.value.toFixed(3)}</div></div>`;
-  }).join("");
-  rec.textContent = res.recommendation.summary;
-}
-async function loadForecast() {
-  const pts = await fetch("/api/forecast?months=12&inflation=4.0&unemployment=4.5").then(r => r.json());
-  if (!pts.length) return;
-  const maxY = Math.max(...pts.map(p => p.upper_bound), 0.1);
-  const path = pts.map((p, i) => {
-    const x = 20 + (i * 560) / Math.max(1, pts.length - 1);
-    const y = 160 - (p.predicted_rate / maxY) * 140;
-    return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
-  const dots = pts.map((p, i) => {
-    const x = 20 + (i * 560) / Math.max(1, pts.length - 1);
-    const y = 160 - (p.predicted_rate / maxY) * 140;
-    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="#38bdf8"/>`;
-  }).join("");
-  chart.innerHTML = `<path d="${path}" fill="none" stroke="#38bdf8" stroke-width="2.5"/>${dots}`;
-}
-loadForecast();
-</script>
-</body>
-</html>"##
 }
 
 /// Route an HTTP request target (`GET /...`) to a complete HTTP/1.1 response string.
@@ -170,21 +68,18 @@ pub fn handle_request(bundle: ModelBundle, raw_request: str) -> str {
     let path: str = request_path(target)
 
     if path == "/" || path == "/index.html" {
-        return http_response("200 OK", "text/html; charset=utf-8", dashboard_html())
+        let inp = parse_customer_input(target)
+        let html: str = render_dashboard_page(bundle, inp)
+        return http_response("200 OK", "text/html; charset=utf-8", html)
     }
     if path == "/api/health" {
-        return http_response("200 OK", "application/json", "{\"status\":\"ok\",\"engine\":\"blood\"}")
+        return http_response("200 OK", "application/json", "{\"status\":\"ok\",\"engine\":\"blood\",\"ui\":\"ssr\"}")
+    }
+    if path == "/api/model" {
+        return http_response("200 OK", "application/json", std.json.encode(bundle.classifier.metrics))
     }
     if path == "/api/predict" {
-        let inp = CustomerInput {
-            age: query_f64(target, "age", 35.0),
-            income: query_f64(target, "income", 50000.0),
-            has_active_loan: query_f64(target, "loan", 0.0),
-            campaign_intensity: query_f64(target, "intensity", 0.5),
-            call_duration: query_f64(target, "duration", 180.0),
-            inflation_rate: query_f64(target, "inflation", 3.5),
-            unemployment_rate: query_f64(target, "unemployment", 4.0),
-        }
+        let inp = parse_customer_input(target)
         let result = predict_with_explanation(bundle, inp)
         return http_response("200 OK", "application/json", std.json.encode(result))
     }
@@ -198,15 +93,15 @@ pub fn handle_request(bundle: ModelBundle, raw_request: str) -> str {
     http_response("404 Not Found", "application/json", "{\"error\":\"not found\"}")
 }
 
-/// Start the blocking single-threaded HTTP/1.1 server on `127.0.0.1:<port>`.
+/// Start the blocking HTTP/1.1 server bound to `0.0.0.0:<port>` (Render/Docker compatible).
 pub fn serve_http(bundle: ModelBundle, port: u16) needs { std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
     let addr = std.sys.SocketAddr.V4 {
-        ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 },
+        ip: std.sys.Ipv4Addr { addr: 0x0000_0000 },
         port,
     }
     let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
-    std.sys.Stdio.write_out("Serving Marketing Optimization dashboard at http://127.0.0.1:$port\n")?
+    std.sys.Stdio.write_out("Serving sub-intent-blood SSR web app on http://0.0.0.0:$port\n")?
 
     loop {
         let client = std.sys.Net.accept(listener)?
@@ -227,7 +122,7 @@ pub fn serve_http(bundle: ModelBundle, port: u16) needs { std.sys.Net, std.sys.S
     }
 }
 
-test "query parser and router handle endpoints" {
+test "query parser and router handle ssr and api endpoints" {
     assert request_path("/api/predict?age=40") == "/api/predict"
     assert query_param("/api/predict?age=40&loan=1", "age") == .Some("40")
     assert query_param("/api/predict?age=40&loan=1", "loan") == .Some("1")
@@ -236,9 +131,19 @@ test "query parser and router handle endpoints" {
     let rows = generate_synthetic_data(40, 2, 42)
     let bundle = train_bundle(rows, 42)
 
+    let page = handle_request(bundle, "GET /?age=45&income=90000&loan=0&intensity=0.8&duration=360 HTTP/1.1\r\n\r\n")
+    assert page.contains("200 OK")
+    assert page.contains("text/html")
+    assert page.contains("100% Blood SSR")
+    assert page.contains("<svg")
+
     let health = handle_request(bundle, "GET /api/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
     assert health.contains("200 OK")
     assert health.contains("\"engine\":\"blood\"")
+
+    let metrics = handle_request(bundle, "GET /api/model HTTP/1.1\r\n\r\n")
+    assert metrics.contains("200 OK")
+    assert metrics.contains("accuracy")
 
     let pred = handle_request(bundle, "GET /api/predict?age=42&income=80000&loan=0&intensity=0.8&duration=300 HTTP/1.1\r\n\r\n")
     assert pred.contains("200 OK")
