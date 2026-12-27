@@ -1,0 +1,321 @@
+namespace sub_intent_blood
+
+/// Feature order matching `models/features.txt`:
+/// `age,income,has_active_loan,campaign_intensity,call_duration,inflation_rate,unemployment_rate,segment`
+pub const NUM_FEATURES: u64 = 8
+
+pub fn feature_names() -> Vec<str> {
+    [
+        "age",
+        "income",
+        "has_active_loan",
+        "campaign_intensity",
+        "call_duration",
+        "inflation_rate",
+        "unemployment_rate",
+        "segment",
+    ]
+}
+
+/// Customer input vector used for inference, attribution, and recommendations.
+@derive(Copy, std.Json, Show)
+pub struct CustomerInput {
+    pub age: f64
+    pub income: f64
+    pub has_active_loan: f64
+    pub campaign_intensity: f64
+    pub call_duration: f64
+    pub inflation_rate: f64
+    pub unemployment_rate: f64
+}
+
+/// Binary classification evaluation metrics on held-out test set.
+@derive(Copy, std.Json, Show)
+pub struct EvalMetrics {
+    pub accuracy: f64
+    pub precision: f64
+    pub recall: f64
+    pub f1: f64
+    pub test_count: u64
+    pub positive_rate: f64
+}
+
+/// L2-regularized logistic regression classifier with integrated feature scaler.
+@derive(std.Json, Show)
+pub struct LogisticModel {
+    pub weights: Vec<f64>
+    pub bias: f64
+    pub scaler: Scaler
+    /// Reference (mean) raw feature vector for baseline additive attribution.
+    pub baseline_scaled: Vec<f64>
+    pub metrics: EvalMetrics
+}
+
+pub fn sigmoid(z: f64) -> f64 {
+    let clamped: f64 = std.f64.clamp(z, -40.0, 40.0)
+    1.0 / (1.0 + std.f64.exp(-clamped))
+}
+
+pub fn LogisticModel.logit_from_scaled(model: LogisticModel, x_scaled: [f64]) -> f64 {
+    let z: f64 = model.bias
+    let n: u64 = if x_scaled.len() < model.weights.len() { x_scaled.len() } else { model.weights.len() }
+    for j in 0..n {
+        z += model.weights[j] * x_scaled[j]
+    }
+    z
+}
+
+pub fn LogisticModel.predict_proba_scaled(model: LogisticModel, x_scaled: [f64]) -> f64 {
+    sigmoid(model.logit_from_scaled(x_scaled))
+}
+
+/// Build the 8-element raw feature vector from input and assigned segment.
+pub fn build_feature_vec(inp: CustomerInput, segment: u64) -> Vec<f64> {
+    [
+        inp.age,
+        inp.income,
+        inp.has_active_loan,
+        inp.campaign_intensity,
+        inp.call_duration,
+        inp.inflation_rate,
+        inp.unemployment_rate,
+        segment.to_f64(),
+    ]
+}
+
+/// Scale only the continuous columns (matching `subscription_model.py`: indices 0,1,3,4,5,6),
+/// leaving `has_active_loan` (2) and `segment` (7) unscaled.
+pub fn scale_ml_features(scaler: Scaler, raw: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(raw.len())
+    for j in 0..raw.len() {
+        if j == 2 || j == 7 {
+            out.push(raw[j])
+        } else {
+            let m: f64 = if j < scaler.means.len() { scaler.means[j] } else { 0.0 }
+            let s: f64 = if j < scaler.stds.len() && scaler.stds[j] > 1e-12 { scaler.stds[j] } else { 1.0 }
+            out.push((raw[j] - m) / s)
+        }
+    }
+    out
+}
+
+priv fn evaluate_predictions(model: LogisticModel, xs: [Vec<f64>], ys: [u64]) -> EvalMetrics {
+    if xs.len() == 0 {
+        return EvalMetrics { accuracy: 0.0, precision: 0.0, recall: 0.0, f1: 0.0, test_count: 0, positive_rate: 0.0 }
+    }
+    let tp: u64 = 0
+    let fp: u64 = 0
+    let tn: u64 = 0
+    let fn_cnt: u64 = 0
+    let positives: u64 = 0
+
+    for i in 0..xs.len() {
+        let p: f64 = model.predict_proba_scaled(xs[i])
+        let pred: u64 = if p >= 0.5 { 1 } else { 0 }
+        let actual: u64 = ys[i]
+        positives += actual
+        if pred == 1 && actual == 1 { tp += 1 }
+        else if pred == 1 && actual == 0 { fp += 1 }
+        else if pred == 0 && actual == 0 { tn += 1 }
+        else { fn_cnt += 1 }
+    }
+
+    let total: f64 = xs.len().to_f64()
+    let acc: f64 = (tp + tn).to_f64() / total
+    let prec: f64 = if tp + fp > 0 { tp.to_f64() / (tp + fp).to_f64() } else { 0.0 }
+    let rec: f64 = if tp + fn_cnt > 0 { tp.to_f64() / (tp + fn_cnt).to_f64() } else { 0.0 }
+    let f1: f64 = if prec + rec > 0.0 { 2.0 * prec * rec / (prec + rec) } else { 0.0 }
+    EvalMetrics {
+        accuracy: acc,
+        precision: prec,
+        recall: rec,
+        f1,
+        test_count: xs.len(),
+        positive_rate: positives.to_f64() / total,
+    }
+}
+
+/// Train the L2-regularized logistic classifier on an 80/20 shuffled split.
+pub fn train_logistic_model(
+    records: [MarketingRecord],
+    segments: [u64],
+    epochs: u64,
+    learning_rate: f64,
+    l2_reg: f64,
+    seed: u64,
+) -> LogisticModel {
+    let n: u64 = records.len()
+    let indices: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n { indices.push(i) }
+
+    // Fisher-Yates shuffle for train/test split
+    let rng = Rng.new(seed)
+    if n > 1 {
+        let i: u64 = n - 1
+        while i > 0 {
+            let j: u64 = rng.next_u64_bound(i + 1)
+            let tmp: u64 = indices[i]
+            indices[i] = indices[j]
+            indices[j] = tmp
+            i -= 1
+        }
+    }
+
+    let split: u64 = (n * 8) / 10
+    let train_raw: Vec<Vec<f64>> = Vec.with_capacity(split)
+    let train_y: Vec<u64> = Vec.with_capacity(split)
+    let test_raw: Vec<Vec<f64>> = Vec.with_capacity(n - split)
+    let test_y: Vec<u64> = Vec.with_capacity(n - split)
+
+    for k in 0..n {
+        let idx: u64 = indices[k]
+        let r = records[idx]
+        let row: Vec<f64> = [
+            r.age,
+            r.income,
+            r.has_active_loan,
+            r.campaign_intensity,
+            r.call_duration,
+            r.inflation_rate,
+            r.unemployment_rate,
+            segments[idx].to_f64(),
+        ]
+        if k < split {
+            train_raw.push(row)
+            train_y.push(r.conversion)
+        } else {
+            test_raw.push(row)
+            test_y.push(r.conversion)
+        }
+    }
+
+    let scaler = Scaler.fit(train_raw)
+    let x_train: Vec<Vec<f64>> = Vec.with_capacity(train_raw.len())
+    for row in train_raw {
+        x_train.push(scale_ml_features(scaler, row))
+    }
+    let x_test: Vec<Vec<f64>> = Vec.with_capacity(test_raw.len())
+    for row in test_raw {
+        x_test.push(scale_ml_features(scaler, row))
+    }
+
+    let weights: Vec<f64> = Vec.filled(NUM_FEATURES, 0.0)
+    let bias: f64 = 0.0
+    let m_inv: f64 = if x_train.len() > 0 { 1.0 / x_train.len().to_f64() } else { 1.0 }
+
+    for _ in 0..epochs {
+        let grad_w: Vec<f64> = Vec.filled(NUM_FEATURES, 0.0)
+        let grad_b: f64 = 0.0
+        for i in 0..x_train.len() {
+            let z: f64 = bias
+            for j in 0..NUM_FEATURES {
+                z += weights[j] * x_train[i][j]
+            }
+            let err: f64 = sigmoid(z) - train_y[i].to_f64()
+            grad_b += err
+            for j in 0..NUM_FEATURES {
+                grad_w[j] += err * x_train[i][j]
+            }
+        }
+        bias -= learning_rate * grad_b * m_inv
+        for j in 0..NUM_FEATURES {
+            let reg: f64 = l2_reg * weights[j]
+            weights[j] -= learning_rate * (grad_w[j] * m_inv + reg)
+        }
+    }
+
+    // Compute baseline mean of scaled training features for additive attributions
+    let baseline: Vec<f64> = Vec.filled(NUM_FEATURES, 0.0)
+    if x_train.len() > 0 {
+        for row in x_train {
+            for j in 0..NUM_FEATURES {
+                baseline[j] += row[j]
+            }
+        }
+        for j in 0..NUM_FEATURES {
+            baseline[j] *= m_inv
+        }
+    }
+
+    let model = LogisticModel {
+        weights,
+        bias,
+        scaler,
+        baseline_scaled: baseline,
+        metrics: EvalMetrics { accuracy: 0.0, precision: 0.0, recall: 0.0, f1: 0.0, test_count: 0, positive_rate: 0.0 },
+    }
+    model.metrics = evaluate_predictions(model, x_test, test_y)
+    model
+}
+
+/// Complete trained bundle saved to `models/model.json`.
+@derive(std.Json, Show)
+pub struct ModelBundle {
+    pub version: str
+    pub features: Vec<str>
+    pub kmeans: KMeansModel
+    pub classifier: LogisticModel
+    pub forecast: ForecastModel
+    pub train_rows: u64
+    pub overall_conversion_rate: f64
+}
+
+/// Train segmentation, classifier, and time-series forecast end-to-end.
+pub fn train_bundle(records: [MarketingRecord], seed: u64) -> ModelBundle {
+    let seg_pair = build_customer_seg_features(records)
+    let cids = seg_pair.0
+    let seg_rows = seg_pair.1
+    let kmeans = KMeansModel.fit(seg_rows, 3, 25, seed)
+
+    let cust_seg: Map<u64, u64> = Map.new()
+    for i in 0..cids.len() {
+        cust_seg.insert(cids[i], kmeans.predict(seg_rows[i]))
+    }
+
+    let segments: Vec<u64> = Vec.with_capacity(records.len())
+    for r in records {
+        let seg: u64 = cust_seg.lookup(r.customer_id) ?? 0
+        segments.push(seg)
+    }
+
+    let classifier = train_logistic_model(records, segments, 180, 0.25, 0.005, seed)
+    let forecast = train_forecast_model(records)
+
+    ModelBundle {
+        version: "0.1.0",
+        features: feature_names(),
+        kmeans,
+        classifier,
+        forecast,
+        train_rows: records.len(),
+        overall_conversion_rate: conversion_rate(records),
+    }
+}
+
+pub fn save_bundle(path: str, bundle: ModelBundle) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let encoded: str = std.json.encode(bundle)
+    std.sys.write_text(path, encoded)?
+}
+
+pub fn load_bundle(path: str) -> ModelBundle needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let text: str = std.sys.Fs.read_text(path)?
+    std.json.decode<ModelBundle>(text)?
+}
+
+test "sigmoid bounds and symmetry" {
+    assert std.f64.abs(sigmoid(0.0) - 0.5) < 1e-12
+    assert sigmoid(10.0) > 0.9999
+    assert sigmoid(-10.0) < 0.0001
+}
+
+test "full pipeline trains and roundtrips json" {
+    let rows = generate_synthetic_data(120, 3, 42)
+    let bundle = train_bundle(rows, 42)
+    assert bundle.kmeans.centroids.len() == 3
+    assert bundle.classifier.weights.len() == 8
+    assert bundle.classifier.metrics.accuracy > 0.55
+    let encoded = std.json.encode(bundle)
+    let decoded = std.json.decode<ModelBundle>(encoded)?
+    assert decoded.train_rows == rows.len()
+    assert decoded.features.len() == 8
+}

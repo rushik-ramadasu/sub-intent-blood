@@ -1,0 +1,138 @@
+namespace sub_intent_blood
+
+priv fn usage() -> str {
+    """
+    sub-intent-blood — Marketing Optimization & Subscription Intent Predictor
+
+    Usage:
+      sub_intent_blood demo
+      sub_intent_blood generate [out_csv] [num_customers]
+      sub_intent_blood train [data_csv] [out_model_json]
+      sub_intent_blood predict <model_json> <age> <income> <loan> <intensity> <duration> <inflation> <unemployment>
+      sub_intent_blood forecast <model_json> [months] [inflation] [unemployment]
+      sub_intent_blood serve <model_json> [port]
+    """
+}
+
+priv fn run_demo() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Generating synthetic marketing dataset (500 customers x 3 interactions)...\n")?
+    let rows = generate_synthetic_data(500, 3, 42)
+    let rate_pct: u64 = (conversion_rate(rows) * 100.0).to_u64()
+    std.sys.Stdio.write_out("Generated ${rows.len()} records (conversion rate: ~${rate_pct}%)\n")?
+
+    let bundle = train_bundle(rows, 42)
+    let acc_pct: u64 = (bundle.classifier.metrics.accuracy * 100.0).to_u64()
+    std.sys.Stdio.write_out("Trained K-Means (k=3), Logistic Regression (acc: ~${acc_pct}%), and 12-month Forecaster.\n")?
+
+    let sample = CustomerInput {
+        age: 35.0,
+        income: 60000.0,
+        has_active_loan: 0.0,
+        campaign_intensity: 0.4,
+        call_duration: 120.0,
+        inflation_rate: 3.5,
+        unemployment_rate: 4.0,
+    }
+    let res = predict_with_explanation(bundle, sample)
+    let prob_pct: u64 = (res.probability * 100.0).to_u64()
+    std.sys.Stdio.write_out("Sample prediction: ~${prob_pct}% (Segment ${res.segment})\n")?
+    std.sys.Stdio.write_out("Recommendation: ${res.recommendation.summary}\n")?
+
+    let fc = bundle.forecast.predict_future(3, 4.0, 4.5)
+    std.sys.Stdio.write_out("Next 3 months forecast:\n")?
+    for pt in fc {
+        let p_pct: u64 = (pt.predicted_rate * 100.0).to_u64()
+        std.sys.Stdio.write_out("  ${pt.year}-${pt.month}: ~${p_pct}%\n")?
+    }
+}
+
+priv fn arg_or(args: [str], idx: u64, fallback: str) -> str {
+    if idx < args.len() { args[idx].clone() } else { fallback.clone() }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Env } {
+    let args: Vec<str> = std.os.args()
+    let cmd: str = arg_or(args, 0, "demo")
+
+    try {
+        if cmd == "demo" {
+            run_demo()?
+            return 0
+        }
+        if cmd == "generate" {
+            let out_csv: str = arg_or(args, 1, "data/synthetic_marketing_data.csv")
+            let num_cust: u64 = std.num.parse_u64(arg_or(args, 2, "5000")) ?? 5000
+            let rows = generate_synthetic_data(num_cust, 3, 42)
+            write_csv_file(out_csv, rows)?
+            std.sys.Stdio.write_out("Wrote ${rows.len()} records to $out_csv\n")?
+            return 0
+        }
+        if cmd == "train" {
+            let data_csv: str = arg_or(args, 1, "data/synthetic_marketing_data.csv")
+            let out_model: str = arg_or(args, 2, "models/model.json")
+            let rows = read_csv_file(data_csv)?
+            let bundle = train_bundle(rows, 42)
+            save_bundle(out_model, bundle)?
+            std.sys.Stdio.write_out("Trained on ${rows.len()} records and saved model to $out_model\n")?
+            return 0
+        }
+        if cmd == "predict" {
+            let model_path: str = arg_or(args, 1, "models/model.json")
+            let bundle = load_bundle(model_path)?
+            let inp = CustomerInput {
+                age: std.num.parse_f64(arg_or(args, 2, "35")) ?? 35.0,
+                income: std.num.parse_f64(arg_or(args, 3, "50000")) ?? 50000.0,
+                has_active_loan: std.num.parse_f64(arg_or(args, 4, "0")) ?? 0.0,
+                campaign_intensity: std.num.parse_f64(arg_or(args, 5, "0.5")) ?? 0.5,
+                call_duration: std.num.parse_f64(arg_or(args, 6, "120")) ?? 120.0,
+                inflation_rate: std.num.parse_f64(arg_or(args, 7, "2.5")) ?? 2.5,
+                unemployment_rate: std.num.parse_f64(arg_or(args, 8, "5.0")) ?? 5.0,
+            }
+            let res = predict_with_explanation(bundle, inp)
+            std.sys.Stdio.write_out("${std.json.encode(res)}\n")?
+            return 0
+        }
+        if cmd == "forecast" {
+            let model_path: str = arg_or(args, 1, "models/model.json")
+            let bundle = load_bundle(model_path)?
+            let months: u64 = std.num.parse_u64(arg_or(args, 2, "12")) ?? 12
+            let inf: f64 = std.num.parse_f64(arg_or(args, 3, "4.0")) ?? 4.0
+            let unemp: f64 = std.num.parse_f64(arg_or(args, 4, "4.5")) ?? 4.5
+            let pts = bundle.forecast.predict_future(months, inf, unemp)
+            std.sys.Stdio.write_out("${std.json.encode(pts)}\n")?
+            return 0
+        }
+        if cmd == "serve" {
+            let model_path: str = arg_or(args, 1, "models/model.json")
+            let port: u16 = (std.num.parse_u64(arg_or(args, 2, "8501")) ?? 8501).to_u16()
+            let bundle = load_bundle(model_path)?
+            serve_http(bundle, port)?
+            return 0
+        }
+        std.sys.Stdio.write_out(usage())?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("I/O error on '$path': $kind")
+            1
+        }
+        std.Malformed { at } => {
+            std.sys.Stdio.eprintln("Malformed input at byte $at")
+            1
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("Invalid JSON model file.")
+            1
+        }
+    }
+}
+
+test "usage text includes subcommands" {
+    let u = usage()
+    assert u.contains("demo")
+    assert u.contains("generate")
+    assert u.contains("train")
+    assert u.contains("predict")
+    assert u.contains("forecast")
+    assert u.contains("serve")
+}

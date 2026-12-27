@@ -1,0 +1,300 @@
+namespace sub_intent_blood
+
+/// Deterministic xorshift64* PRNG for reproducible synthetic data and splits.
+@derive(Copy, Eq)
+pub struct Rng {
+    pub state: u64
+}
+
+pub fn Rng.new(seed: u64) -> Rng {
+    let s: u64 = if seed == 0 { 0x9e37_79b9_7f4a_7c15 } else { seed }
+    Rng { state: s }
+}
+
+@overflow(wrap)
+pub fn Rng.next_u64(mut rng: Rng) -> u64 {
+    let x: u64 = rng.state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    rng.state = x
+    x * 0x2545_f491_4f6c_dd1d
+}
+
+pub fn Rng.next_f64(mut rng: Rng) -> f64 {
+    let v: u64 = rng.next_u64() >> 11
+    v.to_f64() / 9007199254740992.0
+}
+
+pub fn Rng.next_range_f64(mut rng: Rng, lo: f64, hi: f64) -> f64 {
+    lo + rng.next_f64() * (hi - lo)
+}
+
+pub fn Rng.next_u64_bound(mut rng: Rng, bound: u64) -> u64 {
+    if bound <= 1 { return 0 }
+    rng.next_u64() % bound
+}
+
+/// Box-Muller standard normal sample.
+pub fn Rng.next_normal(mut rng: Rng, mean: f64, stddev: f64) -> f64 {
+    let u1: f64 = std.f64.max(rng.next_f64(), 1e-12)
+    let u2: f64 = rng.next_f64()
+    let z: f64 = std.f64.sqrt(-2.0 * std.f64.ln(u1)) * std.f64.cos(std.f64.TAU * u2)
+    mean + z * stddev
+}
+
+/// Inverse-CDF exponential sample.
+pub fn Rng.next_exponential(mut rng: Rng, scale: f64) -> f64 {
+    let u: f64 = std.f64.max(1.0 - rng.next_f64(), 1e-12)
+    -scale * std.f64.ln(u)
+}
+
+/// Bernoulli draw returning 1 or 0.
+pub fn Rng.next_bernoulli(mut rng: Rng, prob: f64) -> u64 {
+    if rng.next_f64() < prob { 1 } else { 0 }
+}
+
+/// A single customer interaction row matching `data/synthetic_marketing_data.csv`.
+@derive(Show)
+pub struct MarketingRecord {
+    pub customer_id: u64
+    pub year: u64
+    pub month: u64
+    pub day: u64
+    pub age: f64
+    pub income: f64
+    pub has_active_loan: f64
+    pub campaign_intensity: f64
+    pub call_duration: f64
+    pub inflation_rate: f64
+    pub unemployment_rate: f64
+    pub conversion: u64
+}
+
+/// Format a zero-padded 2-digit number.
+priv fn fmt2(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+/// Format a record date as `YYYY-MM-DD`.
+pub fn MarketingRecord.date_str(r: MarketingRecord) -> str {
+    "${r.year}-${fmt2(r.month)}-${fmt2(r.day)}"
+}
+
+/// Format a record year-month as `YYYY-MM`.
+pub fn MarketingRecord.year_month(r: MarketingRecord) -> str {
+    "${r.year}-${fmt2(r.month)}"
+}
+
+/// Month index relative to 2020-01 (`0` for 2020-01, `47` for 2023-12).
+pub fn MarketingRecord.month_index(r: MarketingRecord) -> u64 {
+    if r.year < 2020 { return 0 }
+    (r.year - 2020) * 12 + (if r.month >= 1 { r.month - 1 } else { 0 })
+}
+
+priv fn is_leap_year(year: u64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+priv fn days_in_month(year: u64, month: u64) -> u64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        4 | 6 | 9 | 11 => 30
+        2 => if is_leap_year(year) { 29 } else { 28 }
+        _ => 30
+    }
+}
+
+/// Simulated monthly macro indicators matching `data_generator.py`.
+pub fn macro_for_month_index(idx: u64, total_months: u64) -> (f64, f64) {
+    let denom: f64 = if total_months > 1 { (total_months - 1).to_f64() } else { 1.0 }
+    let t: f64 = idx.to_f64() / denom
+    let inflation: f64 = (2.0 + 5.5 * t) + std.f64.sin(10.0 * t)
+    let unemployment: f64 = (5.0 - 1.5 * t) + std.f64.cos(8.0 * t)
+    (inflation, unemployment)
+}
+
+/// Generate a synthetic marketing dataset with the same distributions and
+/// conversion probability formula as `data_generator.py`.
+pub fn generate_synthetic_data(num_customers: u64, interactions_per_customer: u64, seed: u64) -> Vec<MarketingRecord> {
+    let rng: Rng = Rng.new(seed)
+    let total_months: u64 = 48
+
+    let ages: Vec<f64> = Vec.with_capacity(num_customers)
+    let incomes: Vec<f64> = Vec.with_capacity(num_customers)
+    let loans: Vec<f64> = Vec.with_capacity(num_customers)
+
+    let min_inc: f64 = 200000.0
+    let max_inc: f64 = 20000.0
+
+    for _ in 0..num_customers {
+        let a: f64 = std.f64.floor(std.f64.clamp(rng.next_normal(40.0, 12.0), 18.0, 80.0))
+        let inc: f64 = std.f64.clamp(rng.next_normal(60000.0, 20000.0), 20000.0, 200000.0)
+        let loan: f64 = if rng.next_f64() < 0.3 { 1.0 } else { 0.0 }
+        if inc < min_inc { min_inc = inc }
+        if inc > max_inc { max_inc = inc }
+        ages.push(a)
+        incomes.push(inc)
+        loans.push(loan)
+    }
+
+    let inc_span: f64 = if max_inc > min_inc { max_inc - min_inc } else { 1.0 }
+    let num_interactions: u64 = num_customers * interactions_per_customer
+    let records: Vec<MarketingRecord> = Vec.with_capacity(num_interactions)
+
+    for _ in 0..num_interactions {
+        let c_idx: u64 = rng.next_u64_bound(num_customers)
+        let m_idx: u64 = rng.next_u64_bound(total_months)
+        let year: u64 = 2020 + (m_idx / 12)
+        let month: u64 = (m_idx % 12) + 1
+        let day: u64 = 1 + rng.next_u64_bound(days_in_month(year, month))
+
+        let age: f64 = ages[c_idx]
+        let income: f64 = incomes[c_idx]
+        let has_active_loan: f64 = loans[c_idx]
+        let campaign_intensity: f64 = rng.next_range_f64(0.1, 1.0)
+        let call_duration: f64 = rng.next_exponential(180.0)
+
+        let macro_pair = macro_for_month_index(m_idx, total_months)
+        let inflation_rate: f64 = macro_pair.0
+        let unemployment_rate: f64 = macro_pair.1
+
+        let base_prob: f64 = 0.1
+        let inc_score: f64 = (income - min_inc) / inc_span
+        let loan_penalty: f64 = has_active_loan * 0.1
+        let call_score: f64 = std.f64.clamp(call_duration / 600.0, 0.0, 0.3)
+        let camp_score: f64 = campaign_intensity * 0.1
+        let macro_penalty: f64 = (inflation_rate / 10.0 * 0.05) + (unemployment_rate / 10.0 * 0.05)
+        let seasonality: f64 = if month >= 10 { 0.05 } else { 0.0 }
+
+        let prob: f64 = std.f64.clamp(
+            base_prob + inc_score * 0.1 - loan_penalty + call_score + camp_score - macro_penalty + seasonality,
+            0.01,
+            0.99,
+        )
+        let conv: u64 = rng.next_bernoulli(prob)
+
+        records.push(MarketingRecord {
+            customer_id: c_idx + 1,
+            year,
+            month,
+            day,
+            age,
+            income,
+            has_active_loan,
+            campaign_intensity,
+            call_duration,
+            inflation_rate,
+            unemployment_rate,
+            conversion: conv,
+        })
+    }
+
+    records.sort_by { a, b =>
+        let ka: u64 = a.year * 10000 + a.month * 100 + a.day
+        let kb: u64 = b.year * 10000 + b.month * 100 + b.day
+        if ka < kb { Ordering.Less } else if ka > kb { Ordering.Greater } else { Ordering.Equal }
+    }
+    records
+}
+
+/// Compute overall conversion rate for a slice of records.
+pub fn conversion_rate(records: [MarketingRecord]) -> f64 {
+    if records.len() == 0 { return 0.0 }
+    let hits: u64 = 0
+    for r in records {
+        hits += r.conversion
+    }
+    hits.to_f64() / records.len().to_f64()
+}
+
+/// Serialize records to CSV matching `data/synthetic_marketing_data.csv`.
+pub fn records_to_csv(records: [MarketingRecord]) -> str {
+    let out: str = "customer_id,interaction_date,age,income,has_active_loan,campaign_intensity,call_duration,year_month,inflation_rate,unemployment_rate,conversion\n"
+    for r in records {
+        let line: str = "${r.customer_id},${r.date_str()},${r.age.to_i64()},${r.income},${r.has_active_loan.to_i64()},${r.campaign_intensity},${r.call_duration},${r.year_month()},${r.inflation_rate},${r.unemployment_rate},${r.conversion}\n"
+        out.push(line)
+    }
+    out
+}
+
+/// Parse a CSV string produced by `data_generator.py` or `records_to_csv`.
+pub fn parse_csv(text: str) -> Vec<MarketingRecord> fails { std.Malformed } {
+    let lines: Vec<str> = text.lines()
+    let records: Vec<MarketingRecord> = []
+    let first: bool = true
+
+    for raw in lines {
+        let line: str = raw.trim()
+        if line.is_empty() { continue }
+        if first {
+            first = false
+            continue
+        }
+        let cols: Vec<str> = line.split(",")
+        if cols.len() < 11 { fail std.Malformed { at: 0 } }
+
+        let cid: u64 = std.num.parse_u64(cols[0].trim()) catch { _ => fail std.Malformed { at: 0 } }
+        let date_parts: Vec<str> = cols[1].trim().split("-")
+        if date_parts.len() < 3 { fail std.Malformed { at: 0 } }
+        let year: u64 = std.num.parse_u64(date_parts[0]) catch { _ => fail std.Malformed { at: 0 } }
+        let month: u64 = std.num.parse_u64(date_parts[1]) catch { _ => fail std.Malformed { at: 0 } }
+        let day: u64 = std.num.parse_u64(date_parts[2]) catch { _ => fail std.Malformed { at: 0 } }
+
+        let age: f64 = std.num.parse_f64(cols[2].trim())?
+        let income: f64 = std.num.parse_f64(cols[3].trim())?
+        let loan: f64 = std.num.parse_f64(cols[4].trim())?
+        let intensity: f64 = std.num.parse_f64(cols[5].trim())?
+        let duration: f64 = std.num.parse_f64(cols[6].trim())?
+        let inflation: f64 = std.num.parse_f64(cols[8].trim())?
+        let unemployment: f64 = std.num.parse_f64(cols[9].trim())?
+        let conv: u64 = std.num.parse_u64(cols[10].trim()) catch { _ => fail std.Malformed { at: 0 } }
+
+        records.push(MarketingRecord {
+            customer_id: cid,
+            year,
+            month,
+            day,
+            age,
+            income,
+            has_active_loan: loan,
+            campaign_intensity: intensity,
+            call_duration: duration,
+            inflation_rate: inflation,
+            unemployment_rate: unemployment,
+            conversion: conv,
+        })
+    }
+    records
+}
+
+/// Write synthetic CSV directly to disk.
+pub fn write_csv_file(path: str, records: [MarketingRecord]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, records_to_csv(records))?
+}
+
+/// Read and parse a marketing CSV file from disk.
+pub fn read_csv_file(path: str) -> Vec<MarketingRecord> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text: str = std.sys.Fs.read_text(path)?
+    parse_csv(text)?
+}
+
+test "rng is deterministic and bounded" {
+    let a: Rng = Rng.new(42)
+    let b: Rng = Rng.new(42)
+    assert a.next_u64() == b.next_u64()
+    let x: f64 = a.next_f64()
+    assert x >= 0.0 && x < 1.0
+}
+
+test "synthetic data generator and csv roundtrip" {
+    let rows = generate_synthetic_data(50, 3, 42)
+    assert rows.len() == 150
+    let rate = conversion_rate(rows)
+    assert rate > 0.0 && rate < 1.0
+    let csv = records_to_csv(rows)
+    let parsed = parse_csv(csv)?
+    assert parsed.len() == rows.len()
+    assert parsed[0].customer_id == rows[0].customer_id
+    assert parsed[0].conversion == rows[0].conversion
+}

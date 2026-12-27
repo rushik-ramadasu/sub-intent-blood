@@ -1,0 +1,143 @@
+namespace sub_intent_blood
+
+/// Single feature attribution entry (additive log-odds contribution vs baseline).
+@derive(std.Json, Show)
+pub struct FeatureAttribution {
+    pub feature: str
+    pub value: f64
+}
+
+/// Recommended next-best action from prescriptive grid search over campaign intensity & call duration.
+@derive(std.Json, Show)
+pub struct ActionRecommendation {
+    pub has_improvement: bool
+    pub new_campaign_intensity: f64
+    pub new_call_duration: f64
+    pub intensity_delta: f64
+    pub duration_delta: f64
+    pub projected_probability: f64
+    pub improvement: f64
+    pub summary: str
+}
+
+/// Full prediction response returned by CLI and HTTP `/api/predict`.
+@derive(std.Json, Show)
+pub struct PredictionResult {
+    pub probability: f64
+    pub segment: u64
+    pub attributions: Vec<FeatureAttribution>
+    pub recommendation: ActionRecommendation
+}
+
+/// Compute segment, conversion probability, exact additive logit attributions,
+/// and prescriptive next-best action matching `streamlit_app.py`.
+pub fn predict_with_explanation(bundle: ModelBundle, inp: CustomerInput) -> PredictionResult {
+    let seg_raw: Vec<f64> = [inp.age, inp.income, inp.call_duration, inp.has_active_loan]
+    let segment: u64 = bundle.kmeans.predict(seg_raw)
+    let raw: Vec<f64> = build_feature_vec(inp, segment)
+    let scaled: Vec<f64> = scale_ml_features(bundle.classifier.scaler, raw)
+    let prob: f64 = bundle.classifier.predict_proba_scaled(scaled)
+
+    // Exact additive decomposition in log-odds space (sums to logit(x) - logit(baseline)):
+    let names = feature_names()
+    let attrs: Vec<FeatureAttribution> = Vec.with_capacity(names.len())
+    for j in 0..names.len() {
+        let w: f64 = bundle.classifier.weights[j]
+        let base: f64 = bundle.classifier.baseline_scaled[j]
+        let contrib: f64 = w * (scaled[j] - base)
+        attrs.push(FeatureAttribution { feature: names[j].clone(), value: contrib })
+    }
+
+    // Prescriptive grid search over campaign intensity bumps & call duration bumps
+    let ci_bumps: [f64; 4] = [0.0, 0.1, 0.25, 0.5]
+    let cd_bumps: [f64; 6] = [0.0, 30.0, 60.0, 120.0, 240.0, 360.0]
+
+    let best_prob: f64 = prob
+    let best_ci: f64 = inp.campaign_intensity
+    let best_cd: f64 = inp.call_duration
+    let best_ci_d: f64 = 0.0
+    let best_cd_d: f64 = 0.0
+    let found: bool = false
+
+    for ci_b in ci_bumps {
+        for cd_b in cd_bumps {
+            if ci_b == 0.0 && cd_b == 0.0 { continue }
+            let test_ci: f64 = std.f64.min(1.0, inp.campaign_intensity + ci_b)
+            let test_cd: f64 = std.f64.min(1800.0, inp.call_duration + cd_b)
+            let test_inp = CustomerInput {
+                age: inp.age,
+                income: inp.income,
+                has_active_loan: inp.has_active_loan,
+                campaign_intensity: test_ci,
+                call_duration: test_cd,
+                inflation_rate: inp.inflation_rate,
+                unemployment_rate: inp.unemployment_rate,
+            }
+            let test_raw = build_feature_vec(test_inp, segment)
+            let test_scaled = scale_ml_features(bundle.classifier.scaler, test_raw)
+            let test_prob: f64 = bundle.classifier.predict_proba_scaled(test_scaled)
+            if test_prob > best_prob + 0.01 {
+                best_prob = test_prob
+                best_ci = test_ci
+                best_cd = test_cd
+                best_ci_d = test_ci - inp.campaign_intensity
+                best_cd_d = test_cd - inp.call_duration
+                found = true
+            }
+        }
+    }
+
+    let improvement: f64 = best_prob - prob
+    let summary: str = if found {
+        let pct_new: u64 = (best_prob * 100.0).to_u64()
+        let pct_gain: u64 = (improvement * 100.0).to_u64()
+        "Increase call duration to ${best_cd.to_i64()}s and campaign intensity to ${best_ci} (+${pct_gain}% gain, projected ${pct_new}%)."
+    } else if prob > 0.7 {
+        "Optimal strategy: high conversion intent customer. Prioritize outreach."
+    } else {
+        "Adjusting call duration or campaign intensity has minimal lift for this profile. Consider alternative offers."
+    }
+
+    PredictionResult {
+        probability: prob,
+        segment,
+        attributions: attrs,
+        recommendation: ActionRecommendation {
+            has_improvement: found,
+            new_campaign_intensity: best_ci,
+            new_call_duration: best_cd,
+            intensity_delta: best_ci_d,
+            duration_delta: best_cd_d,
+            projected_probability: best_prob,
+            improvement,
+            summary,
+        },
+    }
+}
+
+test "attributions sum to logit difference from baseline" {
+    let rows = generate_synthetic_data(100, 3, 42)
+    let bundle = train_bundle(rows, 42)
+    let inp = CustomerInput {
+        age: 35.0,
+        income: 75000.0,
+        has_active_loan: 0.0,
+        campaign_intensity: 0.5,
+        call_duration: 180.0,
+        inflation_rate: 3.5,
+        unemployment_rate: 4.0,
+    }
+    let res = predict_with_explanation(bundle, inp)
+    assert res.probability > 0.0 && res.probability < 1.0
+    assert res.attributions.len() == 8
+
+    let attr_sum: f64 = 0.0
+    for a in res.attributions {
+        attr_sum += a.value
+    }
+    let raw = build_feature_vec(inp, res.segment)
+    let scaled = scale_ml_features(bundle.classifier.scaler, raw)
+    let logit_x = bundle.classifier.logit_from_scaled(scaled)
+    let logit_base = bundle.classifier.logit_from_scaled(bundle.classifier.baseline_scaled)
+    assert std.f64.abs(attr_sum - (logit_x - logit_base)) < 1e-9
+}

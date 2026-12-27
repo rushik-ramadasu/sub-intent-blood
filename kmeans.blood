@@ -1,0 +1,236 @@
+namespace sub_intent_blood
+
+/// Z-score feature scaler (`(x - mean) / std`) matching `sklearn.preprocessing.StandardScaler`.
+@derive(std.Json, Show)
+pub struct Scaler {
+    pub means: Vec<f64>
+    pub stds: Vec<f64>
+}
+
+pub fn Scaler.fit(rows: [Vec<f64>]) -> Scaler {
+    if rows.len() == 0 {
+        return Scaler { means: [], stds: [] }
+    }
+    let dims: u64 = rows[0].len()
+    let means: Vec<f64> = Vec.filled(dims, 0.0)
+    let stds: Vec<f64> = Vec.filled(dims, 1.0)
+    let n: f64 = rows.len().to_f64()
+
+    for r in rows {
+        for j in 0..dims {
+            means[j] += r[j]
+        }
+    }
+    for j in 0..dims {
+        means[j] /= n
+    }
+
+    let vars: Vec<f64> = Vec.filled(dims, 0.0)
+    for r in rows {
+        for j in 0..dims {
+            let d: f64 = r[j] - means[j]
+            vars[j] += d * d
+        }
+    }
+    for j in 0..dims {
+        let s: f64 = std.f64.sqrt(vars[j] / n)
+        stds[j] = if s > 1e-12 { s } else { 1.0 }
+    }
+
+    Scaler { means, stds }
+}
+
+pub fn Scaler.transform_row(scaler: Scaler, row: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(row.len())
+    for j in 0..row.len() {
+        let m: f64 = if j < scaler.means.len() { scaler.means[j] } else { 0.0 }
+        let s: f64 = if j < scaler.stds.len() && scaler.stds[j] > 1e-12 { scaler.stds[j] } else { 1.0 }
+        out.push((row[j] - m) / s)
+    }
+    out
+}
+
+/// K-Means clustering model with integrated scaler for customer segmentation.
+@derive(std.Json, Show)
+pub struct KMeansModel {
+    pub k: u64
+    pub dims: u64
+    pub scaler: Scaler
+    pub centroids: Vec<Vec<f64>>
+}
+
+priv fn sq_dist(a: [f64], b: [f64]) -> f64 {
+    let acc: f64 = 0.0
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        let d: f64 = a[i] - b[i]
+        acc += d * d
+    }
+    acc
+}
+
+pub fn KMeansModel.nearest_scaled(km: KMeansModel, scaled: [f64]) -> u64 {
+    let best_c: u64 = 0
+    let best_d: f64 = std.f64.INFINITY
+    for c in 0..km.centroids.len() {
+        let d: f64 = sq_dist(scaled, km.centroids[c])
+        if d < best_d {
+            best_d = d
+            best_c = c
+        }
+    }
+    best_c
+}
+
+/// Predict customer segment from raw `[age, income, call_duration, has_active_loan]`.
+pub fn KMeansModel.predict(km: KMeansModel, raw_features: [f64]) -> u64 {
+    let scaled = km.scaler.transform_row(raw_features)
+    km.nearest_scaled(scaled)
+}
+
+/// Fit K-Means on raw customer segmentation rows (`[age, income, call_duration, has_active_loan]`).
+pub fn KMeansModel.fit(raw_rows: [Vec<f64>], k: u64, max_iters: u64, seed: u64) -> KMeansModel {
+    let scaler = Scaler.fit(raw_rows)
+    if raw_rows.len() == 0 || k == 0 {
+        return KMeansModel { k: 0, dims: 0, scaler, centroids: [] }
+    }
+    let dims: u64 = raw_rows[0].len()
+    let eff_k: u64 = if k < raw_rows.len() { k } else { raw_rows.len() }
+
+    let scaled: Vec<Vec<f64>> = Vec.with_capacity(raw_rows.len())
+    for r in raw_rows {
+        scaled.push(scaler.transform_row(r))
+    }
+
+    // Deterministic spread initialization (farthest-first seeded by rng)
+    let rng = Rng.new(seed)
+    let centroids: Vec<Vec<f64>> = Vec.with_capacity(eff_k)
+    let first_idx: u64 = rng.next_u64_bound(scaled.len())
+    centroids.push(scaled[first_idx].clone())
+
+    while centroids.len() < eff_k {
+        let best_i: u64 = 0
+        let best_min_d: f64 = -1.0
+        for i in 0..scaled.len() {
+            let min_d: f64 = std.f64.INFINITY
+            for c in 0..centroids.len() {
+                let d: f64 = sq_dist(scaled[i], centroids[c])
+                if d < min_d { min_d = d }
+            }
+            if min_d > best_min_d {
+                best_min_d = min_d
+                best_i = i
+            }
+        }
+        centroids.push(scaled[best_i].clone())
+    }
+
+    let assign: Vec<u64> = Vec.filled(scaled.len(), 0)
+    for _ in 0..max_iters {
+        let changed: bool = false
+        for i in 0..scaled.len() {
+            let best_c: u64 = 0
+            let best_d: f64 = std.f64.INFINITY
+            for c in 0..eff_k {
+                let d: f64 = sq_dist(scaled[i], centroids[c])
+                if d < best_d {
+                    best_d = d
+                    best_c = c
+                }
+            }
+            if assign[i] != best_c {
+                assign[i] = best_c
+                changed = true
+            }
+        }
+
+        let sums: Vec<Vec<f64>> = Vec.with_capacity(eff_k)
+        let counts: Vec<u64> = Vec.filled(eff_k, 0)
+        for _ in 0..eff_k {
+            sums.push(Vec.filled(dims, 0.0))
+        }
+        for i in 0..scaled.len() {
+            let c: u64 = assign[i]
+            counts[c] += 1
+            for j in 0..dims {
+                sums[c][j] += scaled[i][j]
+            }
+        }
+        for c in 0..eff_k {
+            if counts[c] > 0 {
+                let inv: f64 = 1.0 / counts[c].to_f64()
+                for j in 0..dims {
+                    centroids[c][j] = sums[c][j] * inv
+                }
+            }
+        }
+        if !changed { break }
+    }
+
+    KMeansModel { k: eff_k, dims, scaler, centroids }
+}
+
+/// Build per-customer aggregated segmentation features matching `subscription_model.py`:
+/// `[age, income, mean(call_duration), has_active_loan]`.
+pub fn build_customer_seg_features(records: [MarketingRecord]) -> (Vec<u64>, Vec<Vec<f64>>) {
+    let idx_map: Map<u64, u64> = Map.new()
+    let cids: Vec<u64> = []
+    let ages: Vec<f64> = []
+    let incomes: Vec<f64> = []
+    let loans: Vec<f64> = []
+    let dur_sum: Vec<f64> = []
+    let dur_cnt: Vec<u64> = []
+
+    for r in records {
+        if idx_map.lookup(r.customer_id) is .Some(pos) {
+            dur_sum[pos] += r.call_duration
+            dur_cnt[pos] += 1
+        } else {
+            let pos: u64 = cids.len()
+            idx_map.insert(r.customer_id, pos)
+            cids.push(r.customer_id)
+            ages.push(r.age)
+            incomes.push(r.income)
+            loans.push(r.has_active_loan)
+            dur_sum.push(r.call_duration)
+            dur_cnt.push(1)
+        }
+    }
+
+    let rows: Vec<Vec<f64>> = Vec.with_capacity(cids.len())
+    for i in 0..cids.len() {
+        let mean_dur: f64 = dur_sum[i] / dur_cnt[i].to_f64()
+        rows.push([ages[i], incomes[i], mean_dur, loans[i]])
+    }
+    (cids, rows)
+}
+
+test "scaler standardizes mean zero unit variance" {
+    let rows: Vec<Vec<f64>> = [[1.0, 10.0], [2.0, 20.0], [3.0, 30.0]]
+    let sc = Scaler.fit(rows)
+    assert std.f64.abs(sc.means[0] - 2.0) < 1e-9
+    assert std.f64.abs(sc.means[1] - 20.0) < 1e-9
+    let z = sc.transform_row([2.0, 20.0])
+    assert std.f64.abs(z[0]) < 1e-9
+    assert std.f64.abs(z[1]) < 1e-9
+}
+
+test "kmeans separates distinct customer clusters" {
+    let rows: Vec<Vec<f64>> = [
+        [22.0, 25000.0, 40.0, 1.0],
+        [24.0, 27000.0, 50.0, 1.0],
+        [45.0, 75000.0, 300.0, 0.0],
+        [47.0, 78000.0, 320.0, 0.0],
+        [68.0, 130000.0, 600.0, 0.0],
+        [70.0, 135000.0, 620.0, 0.0],
+    ]
+    let km = KMeansModel.fit(rows, 3, 25, 42)
+    assert km.centroids.len() == 3
+    let c0 = km.predict(rows[0])
+    let c1 = km.predict(rows[1])
+    let c2 = km.predict(rows[2])
+    let c4 = km.predict(rows[4])
+    assert c0 == c1
+    assert c0 != c2
+    assert c2 != c4
+}

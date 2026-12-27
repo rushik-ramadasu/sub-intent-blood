@@ -1,0 +1,5 @@
+Package {
+    name: "sub_intent_blood"
+    version: "0.1.0"
+    entry: "sub_intent_blood.main"
+}

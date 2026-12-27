@@ -1,0 +1,211 @@
+namespace sub_intent_blood
+
+/// Prophet-inspired monthly conversion-rate forecaster:
+/// `y_hat(t) = b0 + b1*t + b2*sin(2*pi*m/12) + b3*cos(2*pi*m/12) + b4*inflation + b5*unemployment`
+/// fitted via ridge-regularized normal equations (`(X^T X + lambda*I) b = X^T y`).
+@derive(std.Json, Show)
+pub struct ForecastModel {
+    pub coeffs: Vec<f64>
+    pub last_month_index: u64
+    pub last_year: u64
+    pub last_month: u64
+    pub history_months: u64
+    pub history_rates: Vec<f64>
+}
+
+@derive(Copy, std.Json, Show)
+pub struct ForecastPoint {
+    pub year: u64
+    pub month: u64
+    pub predicted_rate: f64
+    pub lower_bound: f64
+    pub upper_bound: f64
+}
+
+priv fn forecast_design_row(t_idx: f64, month_of_year: u64, inflation: f64, unemployment: f64) -> [f64; 6] {
+    let angle: f64 = std.f64.TAU * (month_of_year.to_f64() / 12.0)
+    [1.0, t_idx / 48.0, std.f64.sin(angle), std.f64.cos(angle), inflation, unemployment]
+}
+
+/// Gaussian elimination with partial pivoting for a 6x6 linear system.
+priv fn solve_6x6(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
+    let n: u64 = 6
+    for col in 0..n {
+        let pivot_row: u64 = col
+        let pivot_abs: f64 = std.f64.abs(a[col][col])
+        for r in (col + 1)..n {
+            let v: f64 = std.f64.abs(a[r][col])
+            if v > pivot_abs {
+                pivot_abs = v
+                pivot_row = r
+            }
+        }
+        if pivot_row != col {
+            let tmp_row: Vec<f64> = a[col].clone()
+            a[col] = a[pivot_row].clone()
+            a[pivot_row] = tmp_row
+            let tmp_b: f64 = b[col]
+            b[col] = b[pivot_row]
+            b[pivot_row] = tmp_b
+        }
+        let diag: f64 = a[col][col]
+        if std.f64.abs(diag) < 1e-12 { continue }
+        for r in (col + 1)..n {
+            let factor: f64 = a[r][col] / diag
+            for c in col..n {
+                a[r][c] -= factor * a[col][c]
+            }
+            b[r] -= factor * b[col]
+        }
+    }
+
+    let x: Vec<f64> = Vec.filled(n, 0.0)
+    let ri: u64 = n
+    while ri > 0 {
+        let i: u64 = ri - 1
+        let sum: f64 = b[i]
+        for j in (i + 1)..n {
+            sum -= a[i][j] * x[j]
+        }
+        let diag: f64 = a[i][i]
+        x[i] = if std.f64.abs(diag) > 1e-12 { sum / diag } else { 0.0 }
+        ri -= 1
+    }
+    x
+}
+
+/// Fit the monthly trend + seasonality + macro regressor forecaster from raw interaction records.
+pub fn train_forecast_model(records: [MarketingRecord]) -> ForecastModel {
+    let idx_map: Map<u64, u64> = Map.new()
+    let m_idxs: Vec<u64> = []
+    let m_years: Vec<u64> = []
+    let m_months: Vec<u64> = []
+    let conv_sum: Vec<f64> = []
+    let inf_sum: Vec<f64> = []
+    let unemp_sum: Vec<f64> = []
+    let counts: Vec<u64> = []
+
+    for r in records {
+        let mi: u64 = r.month_index()
+        if idx_map.lookup(mi) is .Some(pos) {
+            conv_sum[pos] += r.conversion.to_f64()
+            inf_sum[pos] += r.inflation_rate
+            unemp_sum[pos] += r.unemployment_rate
+            counts[pos] += 1
+        } else {
+            let pos: u64 = m_idxs.len()
+            idx_map.insert(mi, pos)
+            m_idxs.push(mi)
+            m_years.push(r.year)
+            m_months.push(r.month)
+            conv_sum.push(r.conversion.to_f64())
+            inf_sum.push(r.inflation_rate)
+            unemp_sum.push(r.unemployment_rate)
+            counts.push(1)
+        }
+    }
+
+    let n_months: u64 = m_idxs.len()
+    if n_months == 0 {
+        return ForecastModel {
+            coeffs: [0.25, 0.0, 0.0, 0.0, 0.0, 0.0],
+            last_month_index: 47,
+            last_year: 2023,
+            last_month: 12,
+            history_months: 0,
+            history_rates: [],
+        }
+    }
+
+    let xtx: Vec<Vec<f64>> = []
+    for _ in 0..6 {
+        xtx.push(Vec.filled(6, 0.0))
+    }
+    let xty: Vec<f64> = Vec.filled(6, 0.0)
+    let rates: Vec<f64> = Vec.with_capacity(n_months)
+    let last_mi: u64 = 0
+    let last_y: u64 = 2020
+    let last_m: u64 = 1
+
+    for i in 0..n_months {
+        let c: f64 = counts[i].to_f64()
+        let y: f64 = conv_sum[i] / c
+        let inf: f64 = inf_sum[i] / c
+        let unemp: f64 = unemp_sum[i] / c
+        let row = forecast_design_row(m_idxs[i].to_f64(), m_months[i], inf, unemp)
+        rates.push(y)
+
+        if m_idxs[i] >= last_mi {
+            last_mi = m_idxs[i]
+            last_y = m_years[i]
+            last_m = m_months[i]
+        }
+
+        for r in 0..6 {
+            xty[r] += row[r] * y
+            for col in 0..6 {
+                xtx[r][col] += row[r] * row[col]
+            }
+        }
+    }
+
+    // Small ridge penalty on non-intercept terms for numerical stability
+    for j in 1..6 {
+        xtx[j][j] += 0.05
+    }
+    let coeffs = solve_6x6(mut xtx, mut xty)
+
+    ForecastModel {
+        coeffs,
+        last_month_index: last_mi,
+        last_year: last_y,
+        last_month: last_m,
+        history_months: n_months,
+        history_rates: rates,
+    }
+}
+
+/// Forecast future monthly conversion rates for `horizon` months with fixed macro assumptions.
+pub fn ForecastModel.predict_future(
+    model: ForecastModel,
+    horizon: u64,
+    inflation_rate: f64,
+    unemployment_rate: f64,
+) -> Vec<ForecastPoint> {
+    let out: Vec<ForecastPoint> = Vec.with_capacity(horizon)
+    for h in 1..=horizon {
+        let t_idx: u64 = model.last_month_index + h
+        let year: u64 = 2020 + (t_idx / 12)
+        let month: u64 = (t_idx % 12) + 1
+        let row = forecast_design_row(t_idx.to_f64(), month, inflation_rate, unemployment_rate)
+        let yhat: f64 = 0.0
+        for j in 0..6 {
+            if j < model.coeffs.len() {
+                yhat += model.coeffs[j] * row[j]
+            }
+        }
+        let clamped: f64 = std.f64.clamp(yhat, 0.01, 0.99)
+        let band: f64 = 0.025 + 0.003 * h.to_f64()
+        out.push(ForecastPoint {
+            year,
+            month,
+            predicted_rate: clamped,
+            lower_bound: std.f64.clamp(clamped - band, 0.0, 1.0),
+            upper_bound: std.f64.clamp(clamped + band, 0.0, 1.0),
+        })
+    }
+    out
+}
+
+test "forecast produces bounded horizon predictions" {
+    let rows = generate_synthetic_data(100, 3, 7)
+    let fm = train_forecast_model(rows)
+    assert fm.coeffs.len() == 6
+    let pts = fm.predict_future(12, 4.0, 4.5)
+    assert pts.len() == 12
+    for p in pts {
+        assert p.predicted_rate >= 0.01 && p.predicted_rate <= 0.99
+        assert p.lower_bound <= p.predicted_rate
+        assert p.upper_bound >= p.predicted_rate
+    }
+}
